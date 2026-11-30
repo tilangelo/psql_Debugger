@@ -8,7 +8,7 @@ import {requestDatabase} from './database-client.js';
 const token=document.querySelector('meta[name="pg-debugger-token"]')?.content;
 if(token){
   const root=document.getElementById('editor-view');
-  root.innerHTML=`<div class="section-head"><div><h1 id="body-title">Редактор тела PL/pgSQL</h1></div><button id="body-debug">Перейти к отладке</button></div><div class="body-toolbar"><button id="body-load">Загрузить выбранный объект</button><button id="body-check">Проверить тело</button><button id="body-reset">Отменить правки</button><button id="body-download">Скачать тело</button></div><p id="body-recovery-state" role="status"></p><section id="body-base-warning" hidden><p>Черновик основан на другом определении или подключении. Сравните сохранённое и текущее определения перед продолжением.</p><button id="body-rebase">Использовать текущее определение как основу</button><details><summary>Сравнить определения</summary><div class="definition-diff"><pre id="body-base-before"></pre><pre id="body-base-current"></pre></div></details></section><p id="body-status" role="status">Выберите функцию или процедуру в каталоге.</p><div class="code-toolbar"><button id="body-find">Найти</button><button id="body-complete">Подсказки</button><label><input id="body-wrap" type="checkbox"> Переносить длинные строки</label></div><div id="body-code"></div><div id="body-hints"></div><details id="body-definition"><summary>Полное определение</summary><pre></pre></details><dialog id="body-preview" aria-labelledby="body-preview-title">
+  root.innerHTML=`<div class="section-head"><div><h1 id="body-title">Редактор тела PL/pgSQL</h1></div><button id="body-debug">Перейти к отладке</button></div><div class="body-toolbar"><button id="body-check">Проверить тело</button><button id="body-reset">Отменить правки</button><button id="body-download">Скачать тело</button><button id="body-download-sql">Скачать SQL</button></div><p id="body-recovery-state" role="status"></p><section id="body-base-warning" hidden><p id="body-base-message"></p><button id="body-load" hidden>Заменить черновик телом из базы</button><button id="body-rebase">Использовать текущее определение как основу</button><details><summary>Сравнить определения</summary><div class="definition-diff"><pre id="body-base-before"></pre><pre id="body-base-current"></pre></div></details></section><p id="body-status" role="status">Выберите функцию или процедуру в каталоге.</p><div class="code-toolbar"><button id="body-find">Найти</button><button id="body-complete">Подсказки</button><label><input id="body-wrap" type="checkbox"> Переносить длинные строки</label></div><div id="body-code"></div><div id="body-hints"></div><details id="body-definition"><summary>Полное определение</summary><pre></pre></details><dialog id="body-preview" aria-labelledby="body-preview-title">
     <h2 id="body-preview-title">Применить изменение?</h2>
     <p id="body-preview-target"></p>
     <div class="definition-diff">
@@ -17,7 +17,7 @@ if(token){
     </div>
     <details><summary>Полные определения</summary><div class="definition-diff"><pre id="body-full-before" aria-label="Сейчас в базе"></pre><pre id="body-full-after" aria-label="После применения"></pre></div></details>
     <p id="body-preview-error" role="alert" hidden></p>
-    <div class="body-toolbar"><button id="body-apply" type="button" disabled>Применить в базе</button><form method="dialog"><button autofocus>Закрыть</button></form></div>
+    <div class="body-toolbar"><button id="body-apply" type="button" disabled>Применить в базе</button><button id="body-download-before" type="button" disabled>Скачать текущую версию из базы</button><form method="dialog"><button autofocus>Закрыть</button></form></div>
   </dialog>`;
   const $=id=>document.getElementById(id);
   const previewDialog=$('body-preview');
@@ -37,8 +37,16 @@ if(token){
   }
   const same=()=>loaded && catalog?.selected && loaded.connection_id===catalog.connection_id && loaded.database===catalog.database && loaded.selected.oid===catalog.selected.oid && loaded.selected.definition===catalog.selected.definition;
   const allowed=()=>same() && catalog.routines.find(r=>r.oid===catalog.selected.oid)?.debug_allowed;
-  function controls(){const locked=pending||busy||active;editor.setReadOnly(pending||active||!loaded);$('body-complete').disabled=pending||active||!loaded;$('body-load').disabled=locked||!catalog?.selected;$('body-check').disabled=locked||!allowed()||!dirty();$('body-apply').disabled=locked||!allowed()||!preview;$('body-reset').disabled=locked||!dirty();$('body-debug').disabled=locked||!catalog?.selected;$('body-download').disabled=!loaded;
-    const stale=dirty()&&!same();$('body-base-warning').hidden=!stale;
+  function controls(){const locked=pending||busy||active;editor.setReadOnly(pending||active||!loaded);$('body-complete').disabled=pending||active||!loaded;$('body-load').disabled=locked||!catalog?.selected;$('body-check').disabled=locked||!allowed()||!dirty();$('body-apply').disabled=locked||!allowed()||!preview;$('body-download-before').disabled=!preview;$('body-reset').disabled=locked||!dirty();$('body-debug').disabled=locked||!catalog?.selected;$('body-download').disabled=!loaded;
+    $('body-download-sql').disabled=!loaded||pending||loaded.sourceMismatch;
+    $('body-download-sql').title=loaded?.sourceMismatch?'Сначала используйте текущее определение как основу.':'Скачать полное определение с текущим телом.';
+    const stale=loaded&&!same()&&(dirty()||catalog?.selected);
+    $('body-base-warning').hidden=!stale;
+    $('body-load').hidden=!stale||!catalog?.selected;
+    $('body-load').textContent=dirty()?'Заменить черновик телом из базы':'Загрузить тело из базы';
+    $('body-base-message').textContent=dirty()
+      ?'Черновик сохранён в редакторе. Выбранный объект или его определение изменились.'
+      :'В редакторе открыто тело другого объекта или более ранняя версия.';
     $('body-rebase').disabled=locked||!sameBodyTarget(bodyTarget(loaded),bodyTarget(catalog))||same();
     if(stale){
       const before=loaded.selected.definition,current=sameBodyTarget(bodyTarget(loaded),bodyTarget(catalog))?catalog.selected.definition:'Выберите исходный объект в нужной базе и роли.';
@@ -73,7 +81,7 @@ if(token){
   document.addEventListener('catalogchange',event=>{
     catalog=event.detail;
     if(dirty()){
-      invalidate();$('body-status').textContent=same()?'Правки тела сохранены в рабочей области. Перед применением повторите проверку.':'Выбран другой объект, подключение или определение изменилось. Черновик оставлен в редакторе; применение заблокировано. Загрузите выбранный объект, чтобы заменить черновик.';
+      invalidate();$('body-status').textContent=same()?'Правки тела сохранены в рабочей области. Перед применением повторите проверку.':'';
     }else if(catalog?.selected)load();
     else{invalidate();$('body-status').textContent='Выберите функцию или процедуру. Предыдущее тело оставлено для просмотра.';}
     controls();
@@ -82,7 +90,10 @@ if(token){
   document.addEventListener('debugstate',event=>{active=event.detail.active;controls();});
   document.addEventListener('definitionpreviewchange',event=>{if(event.detail.owner!=='body')invalidate();});
   $('body-find').onclick=()=>editor.search();$('body-complete').onclick=()=>editor.complete();$('body-wrap').onchange=()=>editor.setWrapping($('body-wrap').checked);
-  $('body-load').onclick=()=>{if(dirty()&&!confirm('Заменить неприменённые правки телом выбранного объекта?'))return;load();};
+  $('body-load').onclick=()=>{
+    if(dirty()&&!confirm('Заменить черновик телом выбранного объекта из базы?'))return;
+    load();
+  };
   $('body-reset').onclick=()=>{if(!loaded||!confirm('Отменить правки тела и вернуть загруженный вариант?'))return;editor.replaceValue(loaded.selected.source);invalidate();bodyRecovery?.changed();$('body-status').textContent='Загруженное тело восстановлено. База не изменялась.';};
   $('body-debug').onclick=()=>{if(dirty()){if(!confirm('В базе остаётся прежнее тело. Перейти к его отладке без применения правок?'))return;}document.getElementById('view-debug').click();};
   $('body-check').onclick=()=>request(async()=>{
@@ -125,18 +136,43 @@ if(token){
     onRestore:value=>{
       if(dirty()&&!confirm('Заменить текущие правки тела восстановительной копией?'))return false;
       loaded=JSON.parse(JSON.stringify(catalog));
-      if(value.definition!==catalog.selected.definition&&value.body!==catalog.selected.source)loaded.selected.definition=value.definition;
+      if(value.definition!==catalog.selected.definition&&value.body!==catalog.selected.source){
+        loaded.selected.definition=value.definition;
+        loaded.sourceMismatch=true;
+      }
       editor.replaceValue(value.body);invalidate();$('start-constructor').click();$('view-editor').click();
       $('body-status').textContent=same()?'Тело восстановлено. Перед применением выполните новую проверку.':'Определение в базе изменилось. Восстановленный текст оставлен; сравните определения и выберите текущую основу явно.';
       return true;
     }
   });
-  $('body-download').onclick=()=>{
-    if(!loaded)return;const name=bodyTarget(loaded)?.name.replace(/[^a-z_0-9-]/ig,'_')||'routine';
-    const url=URL.createObjectURL(new Blob([editor.getValue()],{type:'text/plain;charset=utf-8'}));
-    const link=document.createElement('a');link.href=url;link.download=name+'.plpgsql.txt';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-    $('body-status').textContent='Тело выгружено в текстовый файл. Это не полный CREATE; определение в базе не менялось.';
+  const fileBase=()=>bodyTarget(loaded)?.name.replace(/[^a-z_0-9-]/ig,'_')||'routine';
+  function download(name,text,type){
+    const url=URL.createObjectURL(new Blob([text],{type}));
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  $('body-download-before').onclick=()=>{
+    if(!preview)return;
+    const definition=preview.before.trimEnd();
+    const sql=definition+(definition.endsWith(';')?'':';')+'\n';
+    download(fileBase()+'-before.sql',sql,'application/sql;charset=utf-8');
   };
+  $('body-download').onclick=()=>{
+    if(!loaded)return;
+    download(fileBase()+'.plpgsql.txt',editor.getValue(),'text/plain;charset=utf-8');
+    $('body-status').textContent='Тело скачано.';
+  };
+  $('body-download-sql').onclick=()=>request(async()=>{
+    if(!loaded||loaded.sourceMismatch)return;
+    const name=fileBase();
+    const {definition,source}=loaded.selected;
+    const result=await requestDatabase('/api/body/export',{definition,source,body:bodyForDatabase()});
+    download(name+'.sql',result.sql,'application/sql;charset=utf-8');
+    $('body-status').textContent='SQL скачан.';
+  });
   $('body-rebase').onclick=()=>{
     if(!sameBodyTarget(bodyTarget(loaded),bodyTarget(catalog))||pending||active)return;
     if(!confirm('Использовать текущее определение выбранного объекта как основу? Текст черновика останется. Проверка и применение потребуются заново.'))return;

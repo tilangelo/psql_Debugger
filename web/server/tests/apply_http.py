@@ -14,6 +14,9 @@ def post(path,body,status=200):
     assert password not in text
     return json.loads(text)
 credentials={'host':'127.0.0.1','port':os.environ['PGDEBUG_GUI_TEST_PORT'],'database':'gui_plugin_test','user':'debugger_test','password':password}
+if ca_file:=os.environ.get('PGDEBUG_TEST_CA_PEM'):
+    with open(ca_file,encoding='utf-8') as pem:
+        credentials.update(tls=True,ca_pem=pem.read())
 identity=post('/api/connect',credentials)['connection_id']
 def sql(command):
     env={**os.environ,'PGPASSWORD':password}

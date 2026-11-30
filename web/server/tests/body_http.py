@@ -21,6 +21,9 @@ GRANT USAGE ON SCHEMA body_checks TO gui_reader;
 GRANT EXECUTE ON FUNCTION body_checks.calculate(integer) TO gui_reader;
 CREATE PROCEDURE body_checks.process(INOUT counter integer, OUT result text) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$BEGIN counter:=counter+1; result:=counter::text; END;$$;
 CREATE FUNCTION body_checks.side_effect() RETURNS integer LANGUAGE plpgsql AS $$BEGIN INSERT INTO body_checks.guard VALUES(1); RETURN 1; END;$$;""")
+if ca_file:=os.environ.get('PGDEBUG_TEST_CA_PEM'):
+    with open(ca_file,encoding='utf-8') as pem:
+        credentials.update(tls=True,ca_pem=pem.read())
 catalog=post('/api/connect',credentials);identity=catalog['connection_id']
 def selected(name):
     request={'connection_id':identity,'database':credentials['database'],'schema':'body_checks'}
@@ -30,11 +33,39 @@ def payload(details,body):return {'connection_id':identity,'database':credential
 def attributes(oid):return sql(f"SELECT row(p.oid,p.proowner,p.proacl,p.prosecdef,p.proisstrict,p.provolatile,p.proparallel,p.proconfig,p.pronargdefaults,p.proargdefaults::text,p.proargtypes,p.proallargtypes,p.proargmodes,p.procost,p.proretset,p.proleakproof,p.prosupport,pg_catalog.obj_description(p.oid,'pg_proc'))::text FROM pg_proc p WHERE p.oid={oid}")
 details=selected('calculate');before=attributes(details['oid'])
 request=payload(details,'BEGIN\n -- $pgdebug_body$; DROP TABLE body_checks.guard;\n RETURN value+2;\nEND;')
+# Другое подключение держит тот же замок, что используют редактор и конструктор.
+locker=subprocess.Popen(
+    [os.environ['PGDEBUG_TEST_PSQL'],'-h','127.0.0.1','-p',credentials['port'],'-U','debugger_test','-d',credentials['database'],'-qXAt','-v','ON_ERROR_STOP=1'],
+    env={**os.environ,'PGPASSWORD':password},text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+)
+try:
+    locker.stdin.write("BEGIN; SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('pg-debugger/routine-edit', 7381)); SELECT 'locked';\n")
+    locker.stdin.flush()
+    assert locker.stdout.readline().strip()==''
+    assert locker.stdout.readline().strip()=='locked'
+    blocked=post('/api/body/prepare',request,409)
+    assert 'другая проверка' in blocked['error'],blocked
+    project={'schemaVersion':1,'kind':'function','schema':'body_checks','name':'locked_attempt','returnType':'integer','parameters':[],'variables':[],'blocks':[{'id':'r','type':'return','expression':'1'}]}
+    blocked=post('/api/prepare',{'connection_id':identity,'database':credentials['database'],'project':project},409)
+    assert 'другая проверка' in blocked['error'],blocked
+    locker.stdin.write("ROLLBACK; SELECT 'released';\n")
+    locker.stdin.flush()
+    assert locker.stdout.readline().strip()=='released'
+finally:
+    locker.terminate()
+    locker.communicate(timeout=5)
 preview=post('/api/body/prepare',request)
 assert sql('SELECT body_checks.calculate()')=='8','Preview persisted a definition'
 assert 'SECURITY DEFINER' in preview['after'] and 'COST 321' in preview['after'] and 'DEFAULT 7' in preview['after']
 stale_preview=preview
 preview=post('/api/body/prepare',request)
+export=post('/api/body/export',{'definition':details['definition'],'source':details['source'],'body':request['body']})['sql']
+assert export.rstrip().endswith(';') and '$pgdebug_body_$' in export
+assert 'SECURITY DEFINER' in export and 'COST 321' in export and 'DEFAULT 7' in export
+assert sql('SELECT body_checks.calculate()')=='8','Export changed the database'
+assert '9' in sql('BEGIN; '+export+' SELECT body_checks.calculate(); ROLLBACK;').splitlines()
+assert sql('SELECT body_checks.calculate()')=='8'
+post('/api/body/export',{'definition':details['definition'],'source':'other body','body':request['body']},400)
 post('/api/body/apply',{**request,'preview_id':stale_preview['preview_id']},409)
 post('/api/body/apply',{**request,'preview_id':preview['preview_id']})
 assert sql('SELECT body_checks.calculate()')=='9' and attributes(details['oid'])==before
@@ -59,6 +90,8 @@ post('/api/body/apply',{**request,'body':'BEGIN RETURN 4; END;','preview_id':pre
 assert 'VALUES(2)' in selected('side_effect')['source']
 # OUT/INOUT и свойства процедуры сохраняются.
 details=selected('process');before=attributes(details['oid']);request=payload(details,"BEGIN counter:=counter+2; result:=counter::text; END;")
+export=post('/api/body/export',{'definition':details['definition'],'source':details['source'],'body':request['body']})['sql']
+assert 'CREATE OR REPLACE PROCEDURE' in export and '5|5' in sql('BEGIN; '+export+' CALL body_checks.process(3,NULL); ROLLBACK;').splitlines()
 preview=post('/api/body/prepare',request);post('/api/body/apply',{**request,'preview_id':preview['preview_id']})
 assert attributes(details['oid'])==before and sql('CALL body_checks.process(3,NULL)')=='5|5'
 # Обычного EXECUTE недостаточно для редактирования чужого тела.

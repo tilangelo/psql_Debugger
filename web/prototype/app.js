@@ -339,6 +339,7 @@ function renderFlow() {
         },
         'node',
       );
+      node.dataset.blockType = b.type;
       node.ondblclick = () => toggleEditor(b.id);
       const title = document.createElement('strong');
       title.textContent = labels[b.type];

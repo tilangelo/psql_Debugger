@@ -1,7 +1,9 @@
 use crate::outcome::Diagnostic;
+use native_tls::{Certificate, TlsConnector};
 use postgres::config::SslMode;
 use postgres::error::SqlState;
-use postgres::{Client, Config, NoTls};
+use postgres::{CancelToken, Client, Config, NoTls};
+use postgres_native_tls::MakeTlsConnector;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
@@ -10,7 +12,8 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Connection {
-    host: IpAddr,
+    host: String,
+    tls: Option<MakeTlsConnector>,
     port: u16,
     pub database: String,
     user: String,
@@ -31,17 +34,63 @@ impl Connection {
         user: &str,
         password: &str,
     ) -> Result<Self, FieldError> {
-        let host = match host.trim() {
-            "localhost" => IpAddr::from([127, 0, 0, 1]),
-            value => value
-                .parse::<IpAddr>()
-                .ok()
-                .filter(IpAddr::is_loopback)
-                .ok_or(FieldError {
-                    field: "Адрес",
-                    message: "Укажите локальный адрес, например 127.0.0.1, ::1 или localhost.",
-                })?,
-        };
+        let host = local_addr(host.trim()).ok_or(FieldError {
+            field: "Адрес",
+            message: "Укажите локальный адрес, например 127.0.0.1, ::1 или localhost.",
+        })?;
+        Self::from_fields(host, port, database, user, password, None)
+    }
+
+    pub fn new_web(
+        host: &str,
+        port: &str,
+        database: &str,
+        user: &str,
+        password: &str,
+        tls: bool,
+        ca_pem: Option<&str>,
+    ) -> Result<Self, FieldError> {
+        let host = host.trim();
+        if !tls && ca_pem.is_none() && local_addr(host).is_some() {
+            return Self::new(host, port, database, user, password);
+        }
+        if host.parse::<IpAddr>().is_err() && !valid_dns_name(host) {
+            return Err(FieldError {
+                field: "Адрес",
+                message: "Укажите DNS-имя или IP-адрес PostgreSQL без протокола и порта.",
+            });
+        }
+        let mut builder = TlsConnector::builder();
+        if let Some(pem) = ca_pem {
+            let invalid = |_| FieldError {
+                field: "Сертификат CA",
+                message: "Выберите файл с сертификатом CA в формате PEM.",
+            };
+            let certificate = Certificate::from_pem(pem.as_bytes()).map_err(invalid)?;
+            builder.add_root_certificate(certificate);
+        }
+        let tls = builder.build().map_err(|_| FieldError {
+            field: "TLS",
+            message: "Не удалось подготовить проверку сертификата PostgreSQL.",
+        })?;
+        Self::from_fields(
+            host.into(),
+            port,
+            database,
+            user,
+            password,
+            Some(MakeTlsConnector::new(tls)),
+        )
+    }
+
+    fn from_fields(
+        host: String,
+        port: &str,
+        database: &str,
+        user: &str,
+        password: &str,
+        tls: Option<MakeTlsConnector>,
+    ) -> Result<Self, FieldError> {
         let port = port
             .trim()
             .parse::<u16>()
@@ -77,6 +126,7 @@ impl Connection {
         }
         Ok(Self {
             host,
+            tls,
             port,
             database: database.into(),
             user: user.into(),
@@ -86,25 +136,43 @@ impl Connection {
 
     /// Адрес подключения для привязки черновика; пароль не раскрывается.
     pub fn endpoint(&self) -> (String, u16) {
-        (self.host.to_string(), self.port)
+        (self.host.clone(), self.port)
     }
 
     pub(crate) fn connect(&self) -> Result<Client, postgres::Error> {
-        self.config()
-            .options("-c statement_timeout=5000")
-            .connect(NoTls)
+        let mut config = self.config();
+        config.options("-c statement_timeout=5000");
+        self.open(&config)
     }
 
     pub(crate) fn config(&self) -> Config {
         Config::new()
-            .hostaddr(self.host)
+            .host(&self.host)
             .port(self.port)
             .dbname(&self.database)
             .user(&self.user)
             .password(&self.password)
-            .ssl_mode(SslMode::Disable)
+            .ssl_mode(if self.tls.is_some() {
+                SslMode::Require
+            } else {
+                SslMode::Disable
+            })
             .connect_timeout(Duration::from_secs(4))
             .clone()
+    }
+
+    pub(crate) fn open(&self, config: &Config) -> Result<Client, postgres::Error> {
+        match &self.tls {
+            Some(tls) => config.connect(tls.clone()),
+            None => config.connect(NoTls),
+        }
+    }
+
+    pub(crate) fn cancel_query(&self, token: &CancelToken) -> Result<(), postgres::Error> {
+        match &self.tls {
+            Some(tls) => token.cancel_query(tls.clone()),
+            None => token.cancel_query(NoTls),
+        }
     }
 
     pub(crate) fn diagnostic(&self, error: postgres::Error) -> Diagnostic {
@@ -112,7 +180,7 @@ impl Connection {
     }
 
     pub(crate) fn request_error(&self, error: postgres::Error, connecting: bool) -> RequestError {
-        RequestError::from_postgres(error, &self.password, connecting)
+        RequestError::from_postgres(error, &self.password, connecting, self.tls.is_some())
     }
 
     pub(crate) fn redact(&self, text: &str) -> String {
@@ -124,6 +192,29 @@ impl Connection {
     }
 }
 
+fn local_addr(host: &str) -> Option<String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some("127.0.0.1".into());
+    }
+    host.parse::<IpAddr>()
+        .ok()
+        .filter(IpAddr::is_loopback)
+        .map(|ip| ip.to_string())
+}
+
+fn valid_dns_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.trim_end_matches('.').split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
 #[derive(Debug)]
 pub struct RequestError {
     pub message: &'static str,
@@ -131,7 +222,7 @@ pub struct RequestError {
 }
 
 impl RequestError {
-    fn from_postgres(error: postgres::Error, password: &str, connecting: bool) -> Self {
+    fn from_postgres(error: postgres::Error, password: &str, connecting: bool, tls: bool) -> Self {
         let message = match error.code() {
             Some(code) if code == &SqlState::INVALID_PASSWORD => {
                 "PostgreSQL отклонил пароль. Проверьте пользователя и пароль."
@@ -144,6 +235,9 @@ impl RequestError {
             }
             Some(code) if code == &SqlState::INSUFFICIENT_PRIVILEGE => {
                 "У пользователя недостаточно прав для этой операции."
+            }
+            _ if connecting && tls && error.to_string().to_ascii_lowercase().contains("tls") => {
+                "Не удалось проверить TLS. Проверьте имя сервера в сертификате и сертификат CA."
             }
             _ if connecting && caused_by_network(&error) => {
                 "Нет ответа от PostgreSQL. Проверьте адрес, порт и работу сервера."
@@ -350,9 +444,8 @@ impl DebuggerStatus {
 pub fn browse(connection: &Connection, selection: &Selection) -> Result<Catalog, RequestError> {
     let mut client = connection
         .connect()
-        .map_err(|err| RequestError::from_postgres(err, &connection.password, true))?;
-    load_catalog(&mut client, selection)
-        .map_err(|err| RequestError::from_postgres(err, &connection.password, false))
+        .map_err(|err| connection.request_error(err, true))?;
+    load_catalog(&mut client, selection).map_err(|err| connection.request_error(err, false))
 }
 
 fn load_catalog(client: &mut Client, selection: &Selection) -> Result<Catalog, postgres::Error> {
@@ -667,8 +760,7 @@ fn load_constructor_types(
 
 pub fn matches_signature(connection: &Connection, signature: &str, oid: u32) -> bool {
     connection
-        .config()
-        .connect(NoTls)
+        .connect()
         .and_then(|mut client| {
             client.query_one(
                 "SELECT COALESCE(pg_catalog.to_regprocedure($1)::oid = $2, false)",
@@ -800,5 +892,29 @@ fn enable_error(connection: &Connection, error: postgres::Error) -> RequestError
     RequestError {
         message,
         detail: connection.diagnostic(error).render(),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn remote_hosts_require_tls_and_keep_the_server_name() {
+        let remote =
+            Connection::new_web("db.example.test", "5432", "test", "user", "", false, None)
+                .unwrap();
+        assert_eq!(remote.config().get_ssl_mode(), SslMode::Require);
+        assert_eq!(
+            remote.config().get_hosts(),
+            &[postgres::config::Host::Tcp("db.example.test".into())]
+        );
+        let local =
+            Connection::new_web("localhost", "5432", "test", "user", "", false, None).unwrap();
+        assert_eq!(local.config().get_ssl_mode(), SslMode::Disable);
+        let local_tls =
+            Connection::new_web("localhost", "5432", "test", "user", "", true, None).unwrap();
+        assert_eq!(local_tls.config().get_ssl_mode(), SslMode::Require);
+        assert_eq!(local_tls.endpoint().0, "localhost");
     }
 }

@@ -69,6 +69,7 @@ impl Diagnostic {
 pub struct ResultPreview {
     pub text: String,
     pub scalar: Option<String>,
+    pub output_preview: Option<String>,
     pub total_rows: u64,
     pub shown_rows: usize,
     pub truncated: bool,

@@ -11,6 +11,16 @@ def post(path,body,status=200):
     assert password not in text
     return json.loads(text)
 credentials={'host':'127.0.0.1','port':os.environ['PGDEBUG_GUI_TEST_PORT'],'database':'gui_plugin_test','user':'debugger_test','password':password}
+if ca_file:=os.environ.get('PGDEBUG_TEST_CA_PEM'):
+    with open(ca_file,encoding='utf-8') as pem:
+        ca_pem=pem.read()
+    for changes in ({'tls':True},{'tls':True,'ca_pem':ca_pem,'host':'localhost'}):
+        rejected=post('/api/connect',{**credentials,**changes},400)
+        assert 'TLS' in rejected['error'],rejected
+    rejected=post('/api/connect',{**credentials,'ca_pem':'invalid'},400)
+    assert 'PEM' in rejected['error'],rejected
+    credentials.update(tls=True,ca_pem=ca_pem)
+    print('TLS: custom CA accepted for the matching address; wrong name and untrusted certificates rejected.')
 identity=post('/api/connect',credentials)['connection_id']
 def sql(command):
     result=subprocess.run([os.environ.get('PGDEBUG_TEST_PSQL','/usr/lib/postgresql/17/bin/psql'),'-h','127.0.0.1','-p',credentials['port'],'-U','debugger_test','-d','gui_plugin_test','-XAt','-v','ON_ERROR_STOP=1','-c',command],env={**os.environ,'PGPASSWORD':password},capture_output=True,text=True,timeout=10)
@@ -374,6 +384,7 @@ assert 'P0001' in result['outcome']['text']
 sql("CREATE PROCEDURE public.web_debug_proc(IN input_value integer, INOUT counter integer, OUT result text) LANGUAGE plpgsql AS $$ BEGIN counter := counter + input_value; result := counter::text; END; $$")
 details=browse('web_debug_proc');state=wait(start(details,values=['3','2',None]),'paused')
 result=finished(command(state,{'command':'continue'}),'succeeded');assert '5' in result['outcome']['text']
+assert 'counter = 5' in result['outcome']['output_preview'] and 'result = 5' in result['outcome']['output_preview']
 # Проверка устаревшего определения не запускает изменившуюся функцию.
 sql('ALTER FUNCTION public.web_debug_test(integer) COST 101')
 start(selected,status=409)

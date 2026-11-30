@@ -442,11 +442,13 @@ fn outcome(report: &SessionOutcome) -> Value {
         }),
         _ => None,
     };
-    let scalar = match &report.call {
-        CallOutcome::Succeeded(preview) => preview.scalar.as_deref(),
-        _ => None,
+    let (scalar, output_preview) = match &report.call {
+        CallOutcome::Succeeded(preview) => {
+            (preview.scalar.as_deref(), preview.output_preview.as_deref())
+        }
+        _ => (None, None),
     };
-    json!({"call":call,"rollback":rollback,"sqlstate":sqlstate,"cancellation_requested":report.cancellation_requested,"text":report.render(),"result":result,"scalar":scalar})
+    json!({"call":call,"rollback":rollback,"sqlstate":sqlstate,"cancellation_requested":report.cancellation_requested,"text":report.render(),"result":result,"scalar":scalar,"output_preview":output_preview})
 }
 // Номер меняется только при новой остановке, а не при опросе или правке точки.
 fn record_pause(data: &mut Value, line: Option<i32>, target: &str) {

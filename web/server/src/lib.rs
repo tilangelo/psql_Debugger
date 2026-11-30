@@ -221,6 +221,7 @@ pub fn router(state: AppState) -> Router {
                 )
             }),
         )
+        .route("/api/body/export", post(changes::export_body))
         .route("/api/body/prepare", post(changes::prepare_body))
         .route("/api/body/apply", post(changes::apply_body))
         .route("/api/prepare", post(changes::prepare))
@@ -563,14 +564,19 @@ struct Credentials {
     database: String,
     user: String,
     password: String,
+    #[serde(default)]
+    tls: bool,
+    ca_pem: Option<String>,
 }
 async fn connect(State(state): State<AppState>, Json(input): Json<Credentials>) -> Reply {
-    let connection = Connection::new(
+    let connection = Connection::new_web(
         &input.host,
         &input.port,
         &input.database,
         &input.user,
         &input.password,
+        input.tls,
+        input.ca_pem.as_deref(),
     )
     .map_err(|e| {
         failure(
@@ -809,8 +815,8 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn nonlocal_database_and_stale_connection_rejected() {
-        let body = r#"{"host":"192.0.2.1","port":"5432","database":"postgres","user":"test","password":"do-not-return-this"}"#;
+    async fn invalid_host_and_stale_connection_rejected() {
+        let body = r#"{"host":"postgres://invalid","port":"5432","database":"postgres","user":"test","password":"do-not-return-this"}"#;
         let response = call("/api/connect", "127.0.0.1:18765", true, None, body).await;
         assert_eq!(response.0, StatusCode::BAD_REQUEST);
         assert!(!response.1.contains("do-not-return-this"));

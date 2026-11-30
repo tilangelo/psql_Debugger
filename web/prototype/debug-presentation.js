@@ -37,6 +37,18 @@ export function outcomeSummary(outcome){
   return {call,callTone,rollback,rollbackTone,cancellation:outcome?.cancellation_requested?'Отмена была запрошена':null,sqlstate:outcome?.sqlstate||null};
 }
 
+export function resultHeadline(outcome, kind, summary = outcomeSummary(outcome)) {
+  const heading = kind === 'Процедура' ? 'Результат процедуры' : 'Результат функции';
+  if (outcome.call !== 'succeeded') return { heading: 'Итог вызова', value: summary.call };
+  const value = outcome.scalar ?? outcome.output_preview;
+  if (value != null) return { heading, value: value === '' ? "''" : value };
+  if (outcome.result) return { heading: 'Строк в результате', value: String(outcome.result.total_rows) };
+  return {
+    heading,
+    value: kind === 'Процедура' ? 'Процедура выполнена' : 'Строк результата нет',
+  };
+}
+
 export function phaseDescription(session){
   if(!session)return 'Задайте аргументы и начните отладку. Без выбранных точек вызов остановится на входе.';
   return ({starting:'Подготавливается вызов и подключение отладчика. Дождитесь остановки или отмените вызов.',running:'Выполнение продолжается. Шаг и изменение точек доступны на паузе; отмена доступна сейчас.',paused:`Следующим будет выполнен оператор на строке ${session.position?.line??'с неизвестным номером'}. «Шаг без входа» выполняет оператор целиком. «Шаг внутрь» может остановиться во вложенном PL/pgSQL-вызове.`,stopping:'Отмена запрошена. Ожидаем завершения вызова и подтверждения отката; новый запуск пока недоступен.',finished:''})[session.phase]??'Состояние отладки не определено.';

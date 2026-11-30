@@ -3,8 +3,8 @@ use crate::{
     catalog::Connection,
     definition::{self, ChangeError, Snapshot},
 };
+use postgres::GenericClient;
 use postgres::error::ErrorPosition;
-use postgres::{GenericClient, NoTls};
 
 pub struct Prepared {
     pub before: Snapshot,
@@ -47,7 +47,15 @@ fn snapshot(client: &mut impl GenericClient, oid: u32) -> Result<(Snapshot, Stri
     ))
 }
 
-// Это не разбор пользовательского DDL: принимается только проверенный вывод pg_get_functiondef.
+// Собираем файл из определения PostgreSQL и текста редактора.
+pub fn export_sql(definition: &str, source: &str, body: &str) -> Result<String, ChangeError> {
+    let (sql, _) = replace_body(definition, source, body)?;
+    let sql = sql.trim_end();
+    let terminator = if sql.ends_with(';') { "" } else { ";" };
+    Ok(format!("{sql}{terminator}\n"))
+}
+
+// Границы тела берём из формата pg_get_functiondef.
 fn replace_body(definition: &str, old: &str, body: &str) -> Result<(String, usize), ChangeError> {
     if body.len() > 1_000_000 || body.contains('\0') || body.trim().is_empty() {
         return Err(ChangeError::Invalid(
@@ -143,9 +151,9 @@ pub fn prepare(
     body: &str,
 ) -> Result<Prepared, ChangeError> {
     let db = |err| ChangeError::Database(connection.diagnostic(err));
-    let mut client = connection.config().connect(NoTls).map_err(db)?;
+    let mut client = connection.open(&connection.config()).map_err(db)?;
     let mut tx = client.transaction().map_err(db)?;
-    definition::setup(&mut tx, &format!("body:{oid}")).map_err(db)?;
+    definition::setup(&mut tx, connection)?;
     let (before, source) = snapshot(&mut tx, oid)?;
     if before.definition != expected_definition {
         return Err(ChangeError::Conflict);
@@ -186,9 +194,9 @@ pub fn prepare(
 
 pub fn apply(connection: &Connection, expected: &Prepared) -> Result<(), ChangeError> {
     let db = |err| ChangeError::Database(connection.diagnostic(err));
-    let mut client = connection.config().connect(NoTls).map_err(db)?;
+    let mut client = connection.open(&connection.config()).map_err(db)?;
     let mut tx = client.transaction().map_err(db)?;
-    definition::setup(&mut tx, &format!("body:{}", expected.before.oid)).map_err(db)?;
+    definition::setup(&mut tx, connection)?;
     if snapshot(&mut tx, expected.before.oid)?.0 != expected.before {
         return Err(ChangeError::Conflict);
     }

@@ -7,7 +7,7 @@ pub use pg_debugger::pldbg::Variable;
 use pg_debugger::pldbg::{Breakpoint, DebugEvent, PldbgClient, StackFrame};
 use postgres::fallible_iterator::FallibleIterator;
 use postgres::types::{ToSql, Type};
-use postgres::{CancelToken, Client, NoTls, Row};
+use postgres::{CancelToken, Client, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -250,8 +250,8 @@ pub struct Session {
     stop: Arc<Stop>,
 }
 
-#[derive(Default)]
 struct Stop {
+    connection: Connection,
     requested: AtomicBool,
     finished: AtomicBool,
     token: Mutex<Option<CancelToken>>,
@@ -265,7 +265,7 @@ impl Stop {
     fn cancel_query(&self) {
         let token = self.token.lock().ok().and_then(|token| token.clone());
         if let Some(token) = token {
-            let _ = token.cancel_query(NoTls);
+            let _ = self.connection.cancel_query(&token);
         }
     }
 }
@@ -278,7 +278,12 @@ impl Session {
     ) -> Result<Self, std::io::Error> {
         let (commands, command_rx) = channel();
         let (event_tx, events) = channel();
-        let stop = Arc::new(Stop::default());
+        let stop = Arc::new(Stop {
+            connection: connection.clone(),
+            requested: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            token: Mutex::new(None),
+        });
         let worker_stop = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("plpgsql-debugger".into())
@@ -344,7 +349,7 @@ fn run(
     let oid = call.oid;
     let (target_tx, target_rx) = channel();
     let setup = (|| {
-        let mut client = connection.config().connect(NoTls)?;
+        let mut client = connection.open(&connection.config())?;
         // Ищем расширение в выбранной базе.
         let schema: Option<String> = client
             .query_opt(
@@ -376,7 +381,7 @@ fn run(
         Err(error) => return SessionOutcome::setup_failed(connection.diagnostic(error)),
     };
     // Перечитываем тело: код мог поменяться.
-    let source = match connection.config().connect(NoTls).and_then(|mut client| {
+    let source = match connection.open(&connection.config()).and_then(|mut client| {
         client.query_opt("SELECT prosrc, pg_catalog.pg_get_functiondef(oid) FROM pg_catalog.pg_proc WHERE oid = $1", &[&oid])
     }) {
         Ok(Some(row)) if call.expected_definition.as_ref().is_none_or(|expected| row.get::<_, String>(1) == *expected) => SourceMap::new(&row.get::<_, String>(0)),
@@ -400,8 +405,8 @@ fn run(
     let notice_tx = target_tx.clone();
     let notice_count = AtomicUsize::new(0);
     let notice_settings = connection.clone();
-    let client = connection
-        .config()
+    let mut config = connection.config();
+    config
         .options("-c client_min_messages=notice")
         .notice_callback(move |notice| {
             let message = notice.message();
@@ -423,9 +428,8 @@ fn run(
                 }
             };
             let _ = notice_tx.send(event);
-        })
-        .connect(NoTls);
-    let mut target = match client {
+        });
+    let mut target = match connection.open(&config) {
         Ok(client) => client,
         Err(error) => return SessionOutcome::setup_failed(connection.diagnostic(error)),
     };
@@ -645,6 +649,7 @@ fn execute(
             return Ok(CallOutcome::Succeeded(ResultPreview {
                 text: format!("{}. Затронуто строк: {rows}.", trigger.operation().label()),
                 scalar: None,
+                output_preview: Some(format!("Затронуто строк: {rows}")),
                 total_rows: rows,
                 shown_rows: 0,
                 truncated: false,
@@ -758,6 +763,7 @@ fn format_table(
     Ok(ResultPreview {
         text: format!("Строк в результате: {total_rows}."),
         scalar: None,
+        output_preview: None,
         total_rows,
         shown_rows: shown.len(),
         truncated: shortened || (shown.len() as u64) < total_rows,
@@ -824,6 +830,7 @@ fn format_rows(
                 "Функция выполнена. Строк результата нет.".into()
             },
             scalar: None,
+            output_preview: None,
             total_rows: 0,
             shown_rows: 0,
             truncated: false,
@@ -839,15 +846,22 @@ fn format_rows(
     } else {
         String::new()
     };
+    // Строка результата нужна и для короткой карточки.
+    let short_value = (count == 1).then(|| {
+        let (mut value, shortened) = clip_text(&content, 120);
+        if shortened || truncated || cut {
+            value.push('…');
+        }
+        value
+    });
+    let (scalar, output_preview) = match kind {
+        RoutineKind::Function => (short_value, None),
+        RoutineKind::Procedure => (None, short_value),
+    };
     Ok(ResultPreview {
         text: format!("Результат:\n{content}{footer}"),
-        scalar: (kind == RoutineKind::Function && count == 1).then(|| {
-            let (mut value, shortened) = clip_text(&content, 120);
-            if shortened || truncated || cut {
-                value.push('…');
-            }
-            value
-        }),
+        scalar,
+        output_preview,
         total_rows: count,
         shown_rows: lines.len(),
         truncated: truncated || cut,

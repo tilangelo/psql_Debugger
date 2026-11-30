@@ -67,7 +67,7 @@ fn error(error: ChangeError) -> (StatusCode, Json<Value>) {
         );
     }
     failure(
-        if matches!(error, ChangeError::Conflict) {
+        if matches!(error, ChangeError::Conflict | ChangeError::EditBusy) {
             StatusCode::CONFLICT
         } else {
             StatusCode::BAD_REQUEST
@@ -164,6 +164,19 @@ pub(super) async fn apply(State(state): State<AppState>, Json(input): Json<Apply
         definition::apply(&c,&input.project,&change).map_err(error)?;
         Ok(Json(json!({"applied":true,"database":pending.database,"signature":change.generated.signature,"message":"Определение сохранено в базе. Тело не вызывалось."})))
     }).await.map_err(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"Применение не завершилось. Проверьте актуальное определение в каталоге перед повторной попыткой."))?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BodyExportInput {
+    definition: String,
+    source: String,
+    body: String,
+}
+
+pub(super) async fn export_body(Json(input): Json<BodyExportInput>) -> Reply {
+    let sql = body::export_sql(&input.definition, &input.source, &input.body).map_err(error)?;
+    Ok(Json(json!({ "sql": sql })))
 }
 
 #[derive(Deserialize)]

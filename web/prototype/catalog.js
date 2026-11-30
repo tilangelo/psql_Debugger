@@ -34,6 +34,12 @@ if(token){
     <button type="button" id="db-profile-remove">Удалить профиль</button></div>`);
   $('db-password').parentElement.insertAdjacentHTML('afterend',`<label id="db-profile-save-label" class="preset-choice">
     <input type="checkbox" id="db-profile-save"> Сохранить адрес и пользователя без пароля</label>`);
+  $('db-profile-save-label').insertAdjacentHTML('afterend',`
+    <details class="connection-tls" id="db-tls-options">
+      <summary>Настройки TLS</summary>
+      <label><input type="checkbox" id="db-local-tls"> Использовать TLS и для локального адреса</label>
+      <label>Сертификат CA <input type="file" id="db-ca" accept=".pem,.crt,.cer"></label>
+    </details>`);
   $('db-browser').insertAdjacentHTML('afterbegin',`<details id="db-recent-panel" hidden><summary>Недавние объекты</summary>
     <div class="preset-row"><label>Функция или процедура<select id="db-recent"></select></label>
     <button id="db-recent-open" type="button">Открыть</button><button id="db-recent-clear" type="button">Очистить</button></div>
@@ -82,6 +88,9 @@ if(token){
     $('db-intent').textContent=next==='demo'?'Будет создана отдельная тестовая база. Нужна роль администратора.':'';
     $('connection-status').textContent='';
     $('db-password').value='';
+    $('db-local-tls').checked=false;
+    $('db-ca').value='';
+    $('db-tls-options').open=false;
     $('db-profile-save').checked=false;
     $('db-profile-save-label').hidden=next==='demo';
     renderProfiles();
@@ -284,7 +293,11 @@ if(token){
   $('db-form').onsubmit=event=>{event.preventDefault();request(async()=>{
     const credentials={host:$('db-host').value,port:$('db-port').value,database:$('db-name').value,user:$('db-user').value,password:$('db-password').value};
     try{
-      const connected=await api('/api/connect',credentials);
+      const ca=$('db-ca').files[0];
+      if(ca?.size>256*1024)throw Error('Файл сертификата CA должен быть меньше 256 КБ.');
+      const connected=await api('/api/connect',{
+        ...credentials,tls:$('db-local-tls').checked,ca_pem:ca?await ca.text():null,
+      });
       let profileMessage='';
       if(intent==='demo'){
         status('Создаём тестовую базу…');

@@ -1,3 +1,4 @@
+import {resultHeadline} from './debug-presentation.js';
 import assert from 'assert';
 import {createPauseComparison,newerSnapshot,outcomeSummary,phaseDescription} from './debug-presentation.js';
 const value=(name,value,truncated=false)=>({name,value,truncated,declaration_line:3});
@@ -22,3 +23,10 @@ assert.equal(outcomeSummary({call:'unknown',rollback:'unconfirmed',text:'Выз�
 assert.equal(outcomeSummary({call:'succeeded',rollback:'unconfirmed'}).rollbackTone,'warning');
 assert(phaseDescription({phase:'stopping'}).includes('подтверждения отката'));
 console.log('PASS debug presentation: stale responses, separate SQL/rollback/cancellation and stopping explanation');
+
+assert.deepEqual(resultHeadline({call:'succeeded',scalar:'8'},'Функция'),{heading:'Результат функции',value:'8'});
+assert.equal(resultHeadline({call:'succeeded',scalar:''},'Функция').value,"''");
+assert.equal(resultHeadline({call:'succeeded',output_preview:'counter = 5'},'Процедура').value,'counter = 5');
+assert.equal(resultHeadline({call:'succeeded'},'Процедура').value,'Процедура выполнена');
+assert.equal(resultHeadline({call:'succeeded',result:{total_rows:0}},'Функция').value,'0');
+assert.equal(resultHeadline({call:'failed'},'Функция').value,'Ошибка SQL');

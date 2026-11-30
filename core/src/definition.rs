@@ -3,7 +3,7 @@ use crate::{
     catalog::Connection,
     project::{Generated, Kind, Project},
 };
-use postgres::{GenericClient, NoTls};
+use postgres::GenericClient;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -62,6 +62,7 @@ pub enum ChangeError {
         column: usize,
     },
     Conflict,
+    EditBusy,
 }
 impl std::fmt::Display for ChangeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,6 +70,7 @@ impl std::fmt::Display for ChangeError {
             Self::Invalid(s) => f.write_str(s),
             Self::Database(d) => f.write_str(&d.render()),
             Self::DatabaseAt { diagnostic, .. } => f.write_str(&diagnostic.render()),
+            Self::EditBusy => f.write_str("В этой базе идёт другая проверка или запись определения. Повторите проверку после её завершения."),
             Self::Conflict => {
                 f.write_str("Объект изменился после проверки. Получите новый предпросмотр.")
             }
@@ -122,27 +124,30 @@ fn snapshot(
 }
 pub(crate) fn setup(
     client: &mut impl GenericClient,
-    signature: &str,
-) -> Result<(), postgres::Error> {
-    client.batch_execute("SET LOCAL check_function_bodies=on; SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='8s'")?;
-    // Блокировка согласует операции нашего приложения; чужой DDL ей не подчиняется.
-    client.query_one(
-        "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 7381))",
-        &[&signature],
-    )?;
-    Ok(())
+    connection: &Connection,
+) -> Result<(), ChangeError> {
+    let db = |err| ChangeError::Database(connection.diagnostic(err));
+    client.batch_execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL check_function_bodies=on; SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='8s'").map_err(db)?;
+    // Редактор и конструктор используют один замок на базу.
+    let entry = client.query_one(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('pg-debugger/routine-edit', 7381))",
+        &[],
+    ).map_err(db)?;
+    if entry.get(0) {
+        Ok(())
+    } else {
+        Err(ChangeError::EditBusy)
+    }
 }
 pub fn prepare(connection: &Connection, project: &Project) -> Result<Prepared, ChangeError> {
     let generated = project.generate().map_err(ChangeError::Invalid)?;
     let mut client = connection
-        .config()
-        .connect(NoTls)
+        .open(&connection.config())
         .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
     let mut tx = client
         .transaction()
         .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
-    setup(&mut tx, &generated.signature)
-        .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
+    setup(&mut tx, connection)?;
     let type_oids = check_named_types(&mut tx, connection, project)?;
     let before = snapshot(&mut tx, project, &generated.signature)?;
     tx.batch_execute(&generated.sql)
@@ -173,14 +178,12 @@ pub fn apply(
         return Err(ChangeError::Conflict);
     }
     let mut client = connection
-        .config()
-        .connect(NoTls)
+        .open(&connection.config())
         .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
     let mut tx = client
         .transaction()
         .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
-    setup(&mut tx, &generated.signature)
-        .map_err(|e| ChangeError::Database(connection.diagnostic(e)))?;
+    setup(&mut tx, connection)?;
     if check_named_types(&mut tx, connection, project)? != expected.type_oids {
         return Err(ChangeError::Conflict);
     }

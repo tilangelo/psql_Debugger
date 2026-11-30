@@ -1,5 +1,5 @@
 import { callArgumentError, callArgumentHint, recordLiteral } from './data-types.js';
-import { createPauseComparison, newerSnapshot, outcomeSummary } from './debug-presentation.js';
+import { createPauseComparison, newerSnapshot, outcomeSummary, resultHeadline } from './debug-presentation.js';
 import { blockingReason, readiness } from './readiness.js';
 import { requestDatabase } from './database-client.js';
 import { bodyTarget } from './body-target.js';
@@ -11,7 +11,71 @@ if (token) {
   const panel = document.createElement('section');
   panel.id = 'debug-panel';
   panel.hidden = true;
-  panel.innerHTML = `<div class="debug-heading"><h2 id="debug-title">Отладка</h2><div class="debug-header-actions"><span id="debug-phase" role="status"></span><button id="debug-open-scenarios" type="button">Сценарии</button><details class="compact-menu" id="debug-more"><summary>Ещё</summary><div class="compact-menu-items"><button id="debug-plan-nested" type="button">Добавить вложенную точку</button></div></details><button id="debug-open-readiness" type="button">Готовность</button></div></div><p id="debug-network" role="status" hidden></p><div id="debug-arguments" class="debug-arguments"></div><div class="debug-toolbar"><button id="debug-start">Начать отладку</button><button id="debug-next" disabled>Шаг без входа</button><button id="debug-into" disabled>Шаг внутрь</button><button id="debug-out" disabled>Шаг наружу</button><button id="debug-continue" disabled>Продолжить</button><button id="debug-stop" disabled>Остановить</button><button id="debug-clear">Снять точки</button><button id="debug-open-nested" type="button" hidden>Вложенные точки</button></div><p id="debug-message" role="status"></p><div id="debug-point-notice" role="status"></div><div id="debug-point-list" aria-label="Выбранные точки остановки"></div><div id="debug-result-strip" hidden><span id="debug-result-short" role="status"></span><button id="debug-result-details" type="button">Подробности</button></div><div class="debug-columns"><section><h3>Тело PL/pgSQL</h3><p id="debug-frame-context" class="hint"></p><div id="debug-source-navigation" class="source-navigation" hidden><button id="source-prev">Предыдущие строки</button><label>К строке <input id="source-goto" type="number" min="1" inputmode="numeric"></label><button id="source-go">Перейти</button><button id="source-next">Следующие строки</button><span id="source-range" role="status"></span></div><div id="debug-source" aria-label="Исходный код для отладки"></div></section><section id="debug-inspection" hidden><h3>Переменные</h3><table id="debug-vars"><thead><tr><th>Имя</th><th>Значение</th></tr></thead><tbody></tbody></table><h3>Стек вызовов</h3><div id="debug-stack" aria-label="Кадры стека вызовов"></div></section></div><details id="debug-stops" hidden><summary id="debug-stops-summary">Наблюдавшиеся остановки</summary><ol></ol></details>`;
+  panel.innerHTML = `
+    <div class="debug-heading">
+      <h2 id="debug-title">Отладка</h2>
+      <div class="debug-header-actions">
+        <span id="debug-phase" role="status"></span>
+        <button id="debug-open-scenarios" type="button">Сценарии</button>
+        <details class="compact-menu" id="debug-more">
+          <summary>Ещё</summary>
+          <div class="compact-menu-items"><button id="debug-plan-nested" type="button">Добавить вложенную точку</button></div>
+        </details>
+        <button id="debug-open-readiness" type="button">Готовность</button>
+      </div>
+    </div>
+    <p id="debug-network" role="status" hidden></p>
+    <section id="debug-result-strip" aria-labelledby="debug-result-heading" hidden>
+      <div class="debug-result-content" role="status" aria-atomic="true">
+        <div class="debug-result-meta">
+          <h3 id="debug-result-heading"></h3>
+          <span id="debug-result-target"></span>
+        </div>
+        <div id="debug-result-short"></div>
+        <span id="debug-result-rollback"></span>
+      </div>
+      <button id="debug-result-details" type="button" aria-haspopup="dialog">Подробности</button>
+    </section>
+    <div id="debug-arguments" class="debug-arguments"></div>
+    <div class="debug-toolbar">
+      <button id="debug-start">Начать отладку</button>
+      <button id="debug-next" disabled>Шаг без входа</button>
+      <button id="debug-into" disabled>Шаг внутрь</button>
+      <button id="debug-out" disabled>Шаг наружу</button>
+      <button id="debug-continue" disabled>Продолжить</button>
+      <button id="debug-stop" disabled>Остановить</button>
+    </div>
+    <p id="debug-message" role="status"></p>
+    <div class="debug-columns">
+      <section>
+        <h3>Тело PL/pgSQL</h3>
+        <div id="debug-points" aria-labelledby="debug-points-heading" role="group" hidden>
+          <div class="debug-points-heading">
+            <h4 id="debug-points-heading">Точки остановки</h4>
+            <button id="debug-open-nested" type="button" hidden>Вложенные точки</button>
+            <button id="debug-clear" type="button">Снять точки</button>
+          </div>
+          <div id="debug-point-list" aria-label="Выбранные строки"></div>
+          <div id="debug-point-notice" role="status"></div>
+        </div>
+        <p id="debug-frame-context" class="hint"></p>
+        <div id="debug-source-navigation" class="source-navigation" hidden>
+          <button id="source-prev">Предыдущие строки</button>
+          <label>К строке <input id="source-goto" type="number" min="1" inputmode="numeric"></label>
+          <button id="source-go">Перейти</button>
+          <button id="source-next">Следующие строки</button>
+          <span id="source-range" role="status"></span>
+        </div>
+        <div id="debug-source" aria-label="Исходный код для отладки"></div>
+      </section>
+      <section id="debug-inspection" hidden>
+        <h3>Переменные</h3>
+        <table id="debug-vars"><thead><tr><th>Имя</th><th>Значение</th></tr></thead><tbody></tbody></table>
+        <h3>Стек вызовов</h3>
+        <div id="debug-stack" aria-label="Кадры стека вызовов"></div>
+      </section>
+    </div>
+    <details id="debug-stops" hidden><summary id="debug-stops-summary">Наблюдавшиеся остановки</summary><ol></ol></details>`;
   document.getElementById('debug-view').append(panel);
   panel.insertAdjacentHTML(
     'beforeend',
@@ -185,6 +249,7 @@ if (token) {
       ? 'Запросить отмену и дождаться завершения вызова и отката.'
       : 'Активного вызова нет.';
     const shownPoints = pointsFor(sourceOid());
+    $('debug-points').hidden = !points.size && !hasNested && !$('debug-point-notice').textContent;
     $('debug-clear').hidden = !shownPoints.size;
     $('debug-clear').disabled = !!unavailable || !shownPoints.size || (running && !paused);
     $('debug-clear').title = !shownPoints.size
@@ -732,9 +797,11 @@ if (token) {
     for (const { oid, name, lines } of groups) {
       if (!lines.length) continue;
       const list = oid === rootOid() ? rootList : nestedList;
-      const label = document.createElement('span');
-      label.textContent = name + ': ';
-      list.append(label);
+      if (list === nestedList) {
+        const label = document.createElement('span');
+        label.textContent = name + ': ';
+        list.append(label);
+      }
       for (const line of lines) {
         const button = document.createElement('button');
         button.textContent = `Строка ${line} ×`;
@@ -886,15 +953,14 @@ if (token) {
     const summary = outcomeSummary(data.outcome),
       root = $('debug-result-summary');
     root.replaceChildren();
-    const scalar = data.outcome.scalar;
-    const result = data.outcome.result;
-    const value =
-      scalar != null
-        ? 'Результат: ' + scalar
-        : result
-          ? 'Строк результата: ' + result.total_rows
-          : summary.call;
-    $('debug-result-short').textContent = data.routine?.name + ' · ' + value + ' · ' + summary.rollback;
+    const headline = resultHeadline(data.outcome, data.routine?.kind, summary);
+    $('debug-result-strip').dataset.tone = summary.callTone;
+    $('debug-result-heading').textContent = headline.heading;
+    $('debug-result-short').textContent = headline.value;
+    $('debug-result-short').classList.toggle('debug-value', data.outcome.scalar != null || data.outcome.output_preview != null);
+    $('debug-result-target').textContent = data.routine ? data.routine.schema + '.' + data.routine.name : '';
+    $('debug-result-rollback').textContent = summary.rollback;
+    $('debug-result-rollback').dataset.tone = summary.rollbackTone;
     for (const [text, tone] of [
       [summary.call, summary.callTone],
       [summary.rollback, summary.rollbackTone],
@@ -915,6 +981,7 @@ if (token) {
   function update(data) {
     if (!newerSnapshot(session, data)) return;
     const newSession = session?.session_id !== data.session_id;
+    const showResult = data.phase === 'finished' && (newSession || session?.phase !== 'finished');
     if (
       newSession ||
       session.pause_id !== data.pause_id ||
@@ -946,6 +1013,8 @@ if (token) {
     renderSource();
     graphPosition();
     buttons();
+    if (showResult && $('view-debug').getAttribute('aria-selected') === 'true')
+      $('debug-view').scrollTop = 0;
   }
   async function command(action) {
     const id = session.session_id,

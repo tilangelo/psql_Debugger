@@ -40,8 +40,18 @@ if [[ "$EUID" == 0 ]]; then chown -R postgres:postgres "$work"; fi
 run_pg "$pg/initdb" -D "$data" -U debugger_test --auth-host=scram-sha-256 \
     --auth-local=trust --pwfile="$work/password" --locale=C --encoding=UTF8 --no-instructions >/dev/null
 rm -- "$work/password"
+tls_options=''
+if [[ "${PGDEBUG_VERIFY_TLS:-0}" == 1 ]]; then
+    command -v openssl >/dev/null
+    run_pg openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+        -subj /CN=pgdebug-tls-fixture -addext subjectAltName=IP:127.0.0.1 \
+        -keyout "$data/server.key" -out "$data/server.crt" >/dev/null 2>&1
+    run_pg chmod 600 "$data/server.key"
+    export PGDEBUG_TEST_CA_PEM="$data/server.crt"
+    tls_options='-c ssl=on'
+fi
 run_pg "$pg/pg_ctl" -D "$data" -l "$work/server.log" -o \
-    "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c shared_preload_libraries=plugin_debugger" -w start
+    "-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c shared_preload_libraries=plugin_debugger $tls_options" -w start
 
 export PGPASSWORD="$password"
 psql=("$pg/psql" -h 127.0.0.1 -p "$port" -U debugger_test -w -X -v ON_ERROR_STOP=1)
